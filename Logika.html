@@ -1,0 +1,210 @@
+<html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Aplikasi Simple: Logika Informatika</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial;}
+    body{max-width:980px;margin:28px auto;padding:20px;border:1px solid #eee;border-radius:10px;background:#fafafa}
+    h1{font-size:1.4rem;margin-bottom:6px}
+    .row{display:flex;gap:12px;align-items:center}
+    input[type=text]{flex:1;padding:8px;border-radius:6px;border:1px solid #ccc}
+    button{padding:8px 12px;border-radius:8px;border:0;background:#2b6cb0;color:#fff;cursor:pointer}
+    button.secondary{background:#4a5568}
+    pre{background:#fff;padding:10px;border-radius:6px;border:1px solid #e6e6e6;overflow:auto}
+    table{border-collapse:collapse;width:100%;margin-top:12px}
+    th,td{border:1px solid #ddd;padding:6px;text-align:center}
+    .chip{display:inline-block;padding:6px 8px;border-radius:999px;background:#edf2f7;margin-right:6px}
+    .small{font-size:0.9rem;color:#555}
+    label{font-weight:600}
+    .examples button{background:#2f855a}
+    .footer{margin-top:18px;color:#666;font-size:0.9rem}
+  </style>
+</head>
+<body>
+  <h1>Aplikasi Simple: Mata Kuliah Logika Informatika</h1>
+  <p class="small">Masukkan rumus proposisional menggunakan simbol: <span class="chip">~ (NOT)</span><span class="chip">&amp; (AND)</span><span class="chip">| (OR)</span><span class="chip">-> (IMPLIES)</span><span class="chip"><-> (IFF)</span> gunakan tanda kurung untuk prioritas.</p>
+
+  <div class="row" style="margin-top:10px">
+    <input id="formulaInput" type="text" placeholder="Contoh: (p & q) -> (r | ~p)" value="(p & q) -> r" />
+    <button id="runBtn">Buat Truth Table</button>
+    <button class="secondary" id="clearBtn">Bersihkan</button>
+  </div>
+
+  <div style="margin-top:12px" class="examples">
+    <label>Contoh cepat:</label>
+    <div style="margin-top:6px">
+      <button onclick="useExample('(p & q) -> r')">(p & q) -> r</button>
+      <button onclick="useExample('p | (q & ~r)')">p | (q & ~r)</button>
+      <button onclick="useExample('p -> q')">p -> q</button>
+      <button onclick="useExample('~(p & q) <-> (~p | ~q)')">De Morgan</button>
+    </div>
+  </div>
+
+  <div id="output" style="margin-top:16px"></div>
+
+  <div class="footer">Aplikasi ini dibuat sederhana: parser, evaluator, pembuatan DNF/CNF sederhana dari truth table, dan pemeriksaan tautologi/satisfiable/kontradiksi.</div>
+
+<script>
+// --- Parser & Evaluator for propositional logic
+
+function tokenize(str){
+  const tokens=[];
+  let i=0;
+  while(i<str.length){
+    const c=str[i];
+    if(/\s/.test(c)){ i++; continue; }
+    if(/[A-Za-z]/.test(c)){ let j=i+1; while(j<str.length && /[A-Za-z0-9_]/.test(str[j])) j++; tokens.push({type:'id',val:str.slice(i,j)}); i=j; continue; }
+    if(c==='~'){ tokens.push({type:'not'}); i++; continue; }
+    if(c==='&'){ tokens.push({type:'and'}); i++; continue; }
+    if(c==='|'){ tokens.push({type:'or'}); i++; continue; }
+    if(c==='('||c===')'){ tokens.push({type:c}); i++; continue; }
+    if(c==='-'){ if(str.slice(i, i+2)==='->'){ tokens.push({type:'implies'}); i+=2; continue;} }
+    if(c==='<' ){ if(str.slice(i,i+3)==='<->'){ tokens.push({type:'iff'}); i+=3; continue;} }
+    // support Unicode arrows optionally
+    if(str.slice(i,i+2)==='=>'){ tokens.push({type:'implies'}); i+=2; continue; }
+    // unknown
+    throw new Error('Token tidak dikenali di posisi '+i+': "'+c+'"');
+  }
+  return tokens;
+}
+
+function parseFormula(str){
+  const tokens = tokenize(str);
+  let pos=0;
+  function peek(){ return tokens[pos]; }
+  function eat(type){ const t=peek(); if(!t || (type && t.type!==type)) throw new Error('Syntax error; diharapkan '+type); pos++; return t; }
+
+  function parsePrimary(){
+    const t=peek();
+    if(!t) throw new Error('Unexpected end');
+    if(t.type==='id'){ pos++; return {type:'var',name:t.val}; }
+    if(t.type==='not'){ pos++; return {type:'not',arg:parsePrimary()}; }
+    if(t.type==='('){ pos++; const node=parseIff(); if(peek() && peek().type===')'){ pos++; return node;} else throw new Error('Missing )'); }
+    throw new Error('Unexpected token '+t.type);
+  }
+  function parseAnd(){ let node=parsePrimary(); while(peek() && peek().type==='and'){ pos++; node={type:'and',left:node,right:parsePrimary()}; } return node; }
+  function parseOr(){ let node=parseAnd(); while(peek() && peek().type==='or'){ pos++; node={type:'or',left:node,right:parseAnd()}; } return node; }
+  function parseImplies(){ let node=parseOr(); while(peek() && peek().type==='implies'){ pos++; node={type:'implies',left:node,right:parseOr()}; } return node; }
+  function parseIff(){ let node=parseImplies(); while(peek() && peek().type==='iff'){ pos++; node={type:'iff',left:node,right:parseImplies()}; } return node; }
+
+  const root=parseIff(); if(pos<tokens.length) throw new Error('Token sisa setelah parse'); return root;
+}
+
+function collectVars(node, set){
+  if(!node) return;
+  if(node.type==='var') set.add(node.name);
+  if(node.type==='not') collectVars(node.arg, set);
+  if(node.left) collectVars(node.left,set);
+  if(node.right) collectVars(node.right,set);
+}
+
+function evalNode(node, assignment){
+  switch(node.type){
+    case 'var': return Boolean(assignment[node.name]);
+    case 'not': return !evalNode(node.arg, assignment);
+    case 'and': return evalNode(node.left, assignment) && evalNode(node.right, assignment);
+    case 'or': return evalNode(node.left, assignment) || evalNode(node.right, assignment);
+    case 'implies': return (!evalNode(node.left, assignment)) || evalNode(node.right, assignment);
+    case 'iff': return evalNode(node.left, assignment) === evalNode(node.right, assignment);
+  }
+}
+
+function generateAllAssignments(vars){
+  const arr=Array.from(vars);
+  const n=arr.length; const total=1<<n; const res=[];
+  for(let m=0;m<total;m++){ const a={}; for(let i=0;i<n;i++){ a[arr[i]] = !!(m & (1<< (n-1-i))); } res.push(a); }
+  return res;
+}
+
+function truthTable(root){
+  const vs=new Set(); collectVars(root,vs); const vars=Array.from(vs).sort();
+  const assigns = generateAllAssignments(vars);
+  const rows = assigns.map(a => ({assign:a, val: evalNode(root,a)}));
+  return {vars,rows};
+}
+
+function makeTableHTML(tt){
+  const vars=tt.vars; const rows=tt.rows;
+  let html='<table><thead><tr>';
+  for(const v of vars) html+='<th>'+v+'</th>';
+  html+='<th>F</th></tr></thead><tbody>';
+  for(const r of rows){ html+='<tr>'; for(const v of vars) html+='<td>'+(r.assign[v]?1:0)+'</td>'; html+='<td>'+(r.val?1:0)+'</td></tr>'; }
+  html+='</tbody></table>'; return html;
+}
+
+function buildDNF(tt){
+  const vars=tt.vars; const rows=tt.rows; const terms=[];
+  for(const r of rows){ if(r.val){ const lit=[]; for(const v of vars){ lit.push(r.assign[v] ? v : ('~'+v)); } terms.push('(' + lit.join(' & ') + ')'); } }
+  if(terms.length===0) return 'False (kontradiksi)';
+  return terms.join(' | ');
+}
+function buildCNF(tt){
+  const vars=tt.vars; const rows=tt.rows; const clauses=[];
+  for(const r of rows){ if(!r.val){ const lit=[]; for(const v of vars){ lit.push(r.assign[v] ? ('~'+v) : v); } clauses.push('(' + lit.join(' | ') + ')'); } }
+  if(clauses.length===0) return 'True (tautologi)';
+  return clauses.join(' & ');
+}
+
+// UI wiring
+const runBtn=document.getElementById('runBtn');
+const input=document.getElementById('formulaInput');
+const output=document.getElementById('output');
+const clearBtn=document.getElementById('clearBtn');
+
+function showError(msg){ output.innerHTML='<pre style="color:#b00020">Error: '+msg+'</pre>'; }
+
+runBtn.addEventListener('click', ()=>{
+  const s=input.value.trim(); if(!s){ showError('Masukkan rumus.'); return; }
+  try{
+    const root=parseFormula(s);
+    const tt=truthTable(root);
+    let html='';
+    html+='<div><strong>Variabel:</strong> '+(tt.vars.length?tt.vars.join(', '):'<i>tidak ada</i>')+'</div>';
+    html += makeTableHTML(tt);
+    // status
+    const allTrue = tt.rows.every(r=>r.val);
+    const allFalse = tt.rows.every(r=>!r.val);
+    let status='';
+    if(allTrue) status='<b>Tautologi</b> (selalu benar)';
+    else if(allFalse) status='<b>Kontradiksi</b> (selalu salah)';
+    else status='<b>Satisfiable</b> (ada kombinasi yang membuatnya benar)';
+    html+='<div style="margin-top:10px"><strong>Status:</strong> '+status+'</div>';
+    html+='<div style="margin-top:8px"><strong>DNF (disjunctive normal form) dari truth table:</strong><pre>'+buildDNF(tt)+'</pre></div>';
+    html+='<div style="margin-top:8px"><strong>CNF (conjunctive normal form) dari truth table:</strong><pre>'+buildCNF(tt)+'</pre></div>';
+
+    // sample assignments that satisfy
+    const satRows = tt.rows.filter(r=>r.val);
+    if(satRows.length>0){ html+='<div style="margin-top:8px"><strong>Contoh assignment yang membuat rumus benar:</strong><pre>' + jsonAssignmentExample(satRows[0].assign) + '</pre></div>'; }
+
+    // download CSV
+    html+='<div style="margin-top:10px"><button id="downloadCSV">Download CSV</button> <button id="copyDNF">Salin DNF</button> <button id="copyCNF">Salin CNF</button></div>';
+    output.innerHTML=html;
+    document.getElementById('downloadCSV').addEventListener('click', ()=>downloadCSV(tt,input.value));
+    document.getElementById('copyDNF').addEventListener('click', ()=>copyText(buildDNF(tt)));
+    document.getElementById('copyCNF').addEventListener('click', ()=>copyText(buildCNF(tt)));
+
+  } catch(e){ showError(e.message); }
+});
+
+clearBtn.addEventListener('click', ()=>{ input.value=''; output.innerHTML=''; });
+function useExample(s){ input.value=s; }
+function jsonAssignmentExample(a){ return JSON.stringify(a,null,2); }
+
+function downloadCSV(tt,formula){
+  const rows = tt.rows; const vars = tt.vars;
+  const lines = [];
+  lines.push(vars.concat(['F']).join(','));
+  for(const r of rows){ const row = vars.map(v=> r.assign[v] ? '1' : '0'); row.push(r.val? '1' : '0'); lines.push(row.join(',')); }
+  const blob = new Blob([lines.join('\n')], {type:'text/csv'});
+  const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='truth_table.csv'; a.click(); URL.revokeObjectURL(url);
+}
+function copyText(txt){ navigator.clipboard && navigator.clipboard.writeText(txt).then(()=>alert('Disalin ke clipboard'), ()=>alert('Gagal menyalin')); }
+
+// allow Enter key
+input.addEventListener('keydown', (e)=>{ if(e.key==='Enter') runBtn.click(); });
+
+</script>
+</body>
+</html>
